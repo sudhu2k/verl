@@ -1,0 +1,15 @@
+# Fragment to merge into a PPO config for siphon weight sync.
+actor_rollout_ref:
+  rollout:
+    checkpoint_manager_class: verl.checkpoint_engine.siphon_manager.SiphonCheckpointEngineManager
+    checkpoint_engine:
+      backend: siphon
+      engine_kwargs:
+        siphon:
+          plan: auto
+          plan_cache_dir: ~/.cache/siphon/plans
+          window: 0
+          num_streams: 64
+          strided: true
+          startup_check: true
+          verify: false

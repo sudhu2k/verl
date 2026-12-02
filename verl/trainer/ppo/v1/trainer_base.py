@@ -400,6 +400,14 @@ class PPOTrainer(ABC):
 
         # 10. initialize checkpoint engine manager
         checkpoint_engine_config = omega_conf_to_dataclass(self.config.actor_rollout_ref.rollout.checkpoint_engine)
+        trainer_mode = self.config.trainer.get("v1", {}).get("trainer_mode", "sync")
+        if checkpoint_engine_config.backend == "siphon" and trainer_mode != "separate_async":
+            # siphon reads resident trainer/vLLM weights in place; colocated
+            # replicas release theirs on every sleep.
+            raise ValueError(
+                "checkpoint_engine.backend=siphon needs trainer.v1.trainer_mode=separate_async "
+                f"(dedicated rollout GPUs), got {trainer_mode!r}"
+            )
         if checkpoint_engine_config.backend != "vllm_ipc":
             checkpoint_engine_config.backend = "naive"
         self.checkpoint_manager: CheckpointEngineManager = CheckpointEngineManager(

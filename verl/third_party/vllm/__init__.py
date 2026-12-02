@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from importlib.metadata import PackageNotFoundError, version
 
 from packaging import version as vs
@@ -29,6 +30,9 @@ def get_version(pkg):
 
 package_name = "vllm"
 package_version = get_version(package_name)
+# Source builds report a placeholder version (e.g. 0.1.dev1+g<sha>). Set
+# VERL_ASSUME_VLLM_VERSION to the upstream version such a build tracks.
+package_version = os.environ.get("VERL_ASSUME_VLLM_VERSION") or package_version
 vllm_version = None
 VLLM_SLEEP_LEVEL = 1
 

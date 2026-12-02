@@ -82,7 +82,7 @@ from verl.workers.rollout.vllm_rollout.utils import (
     get_vllm_max_lora_rank,
 )
 
-_VLLM_VERSION = version.parse(vllm.__version__)
+_VLLM_VERSION = version.parse(os.environ.get("VERL_ASSUME_VLLM_VERSION") or vllm.__version__)
 
 # vLLM args that verl sets from its own config, and the config that controls each one.
 # rollout.engine_kwargs.vllm passes everything else through but may not set these.
@@ -194,6 +194,9 @@ class vLLMHttpServer:
 
         if placement_group is None:
             os.environ[get_visible_devices_keyword()] = cuda_visible_devices
+            if os.environ.get("HIP_VISIBLE_DEVICES"):
+                # vLLM on ROCm rejects HIP_VISIBLE_DEVICES != CUDA_VISIBLE_DEVICES.
+                os.environ["HIP_VISIBLE_DEVICES"] = cuda_visible_devices
         os.environ["VERL_REPLICA_RANK"] = str(replica_rank)
         # Forward the Ray job id into the vLLM worker subprocess so the
         # colocated weight-transfer IPC socket path is unique per Ray job.
@@ -386,7 +389,10 @@ class vLLMHttpServer:
         logger.info(f"override_generation_config: {override_generation_config}")
 
         logger.info(f"enable_sleep_mode: {self.config.enable_sleep_mode}")
-        if not self.config.enable_sleep_mode:
+        # siphon registers the vLLM weights with MORI, which exports them with
+        # hipIpcGetMemHandle; expandable segments give invalid handles, so keep them off.
+        ce_backend = str(getattr(getattr(self.config, "checkpoint_engine", None), "backend", "") or "")
+        if not self.config.enable_sleep_mode and ce_backend != "siphon":
             from verl.utils.device import set_expandable_segments
 
             set_expandable_segments(True)
@@ -1632,7 +1638,23 @@ class vLLMHttpServer:
         return {"quantization_config": quantization_config}
 
     def _get_worker_extension_cls(self) -> str:
-        """Return the fully-qualified colocate worker extension class name."""
+        """Return the fully-qualified colocate worker extension class name.
+
+        When ``checkpoint_engine.backend=siphon`` (or
+        ``engine_kwargs.siphon.worker_extension_cls`` is set), use siphon's
+        extension so vLLM workers expose ``siphon_call``.
+        """
+        ce = getattr(self.config, "checkpoint_engine", None)
+        siphon_kw = {}
+        if ce is not None:
+            engine_kwargs = getattr(ce, "engine_kwargs", None) or {}
+            if isinstance(engine_kwargs, dict):
+                siphon_kw = dict(engine_kwargs.get("siphon") or {})
+            override = siphon_kw.get("worker_extension_cls")
+            if override:
+                return str(override)
+            if str(getattr(ce, "backend", "") or "") == "siphon":
+                return "verl.workers.rollout.vllm_rollout.siphon_worker_ext.SiphonColocateWorkerExtension"
         return "verl.workers.rollout.vllm_rollout.utils.vLLMColocateWorkerExtension"
 
     def _get_cli_modules(self) -> list:

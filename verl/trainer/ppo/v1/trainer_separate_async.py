@@ -99,6 +99,14 @@ class PPOTrainerSeparateAsync(PPOTrainer):
             self.hybrid_rollout_config = replace(self.hybrid_rollout_config, enable_switch=False)
         # Read by PPOTrainer._setup() (triggered by init()).
         self._enable_hybrid_replicas = self.hybrid_rollout_config.enable_switch
+        if (
+            self.hybrid_rollout_config.enable_switch
+            and config.actor_rollout_ref.rollout.checkpoint_engine.backend == "siphon"
+        ):
+            raise ValueError(
+                "checkpoint_engine.backend=siphon reads the trainer's resident weights and does not "
+                "support trainer.v1.separate_async.hybrid_rollout.enable_switch=True"
+            )
         if self.hybrid_rollout_config.enable_switch:
             # No support for PD disaggregation for switching
             rollout_cfg = self.config.get("actor_rollout_ref", {}).get("rollout", {})
@@ -176,8 +184,16 @@ class PPOTrainerSeparateAsync(PPOTrainer):
             update_prometheus_config(rollout_config.prometheus, server_addresses, rollout_config.name)
 
         # create checkpoint engine manager for trainer and standalone rollout
-        checkpoint_engine_config = omega_conf_to_dataclass(self.config.actor_rollout_ref.rollout.checkpoint_engine)
-        self.standalone_checkpoint_manager = CheckpointEngineManager(
+        rollout_cfg = self.config.actor_rollout_ref.rollout
+        checkpoint_engine_config = omega_conf_to_dataclass(rollout_cfg.checkpoint_engine)
+        mgr_cls_path = getattr(rollout_cfg, "checkpoint_manager_class", None)
+        if mgr_cls_path:
+            from verl.utils.import_utils import load_class_from_fqn
+
+            mgr_cls = load_class_from_fqn(mgr_cls_path, "checkpoint_manager_class")
+        else:
+            mgr_cls = CheckpointEngineManager
+        self.standalone_checkpoint_manager = mgr_cls(
             config=checkpoint_engine_config,
             actor_wg=self.actor_rollout_wg,
             replicas=self.standalone_server_manager.get_replicas(),

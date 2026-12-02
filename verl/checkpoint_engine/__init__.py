@@ -112,3 +112,11 @@ try:
 except ImportError as e:
     CheckpointEngineRegistry.record_import_error("sharded_nixl_checkpoint_engine", e)
     ShardedNixlCheckpointEngine = None
+
+try:
+    from .siphon_checkpoint_engine import SiphonCheckpointEngine
+
+    __all__ += ["SiphonCheckpointEngine"]
+except ImportError as e:  # rocm-siphon not installed
+    CheckpointEngineRegistry.record_import_error("siphon_checkpoint_engine", e)
+    SiphonCheckpointEngine = None

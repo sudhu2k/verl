@@ -940,3 +940,44 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
         """
         return getattr(self.checkpoint_engine, method)(*args, **kwargs)
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def siphon_call(self, fn: str, kw: dict | None = None):
+        """Trainer-rank target of ``checkpoint_engine.backend=siphon`` (rocm-siphon).
+
+        Forwards ``node`` / ``init_source`` / ``prepare_source`` to ``siphon.runtime`` with
+        this rank's live Megatron weights as the source.
+        """
+        from siphon import runtime
+
+        def side():
+            from verl.utils.megatron_utils import unwrap_model
+
+            engine = getattr(getattr(self, "actor", None), "engine", None)
+            if engine is None or getattr(engine, "module", None) is None:
+                raise RuntimeError("siphon weight sync needs a Megatron actor engine")
+            if engine.is_param_offload_enabled:
+                raise RuntimeError(
+                    "siphon weight sync needs resident trainer params (megatron.param_offload=False)"
+                )
+            wrapped = engine.module if isinstance(engine.module, (list, tuple)) else [engine.module]
+            local_gpu = int(getattr(self, "local_rank", self.rank))
+            if getattr(engine.engine_config, "use_megatron_fsdp", False):
+                if len(wrapped) != 1:
+                    raise RuntimeError("siphon over Megatron-FSDP needs a single model chunk")
+                from siphon.adapters.trainers.megatron.fsdp import MegatronFsdpSide
+
+                # Megatron's FullyShardedDataParallel adapter keeps the MegatronFSDP in .module.
+                return MegatronFsdpSide(
+                    unwrap_model(wrapped[0]), wrapped[0].module, self.rank,
+                    local_gpu=local_gpu, n_trainer=self.world_size,
+                )
+            from siphon.adapters.trainers.megatron.adapter import MegatronChunksSide
+
+            # Plan source names are those of the bare GPTModel (no DDP / Float16Module prefix).
+            return MegatronChunksSide(
+                [unwrap_model(c) for c in wrapped], self.rank,
+                local_gpu=local_gpu, n_trainer=self.world_size,
+            )
+
+        return runtime.trainer_call(fn, kw, side=side, rank=self.rank, world=self.world_size)
